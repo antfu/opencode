@@ -178,10 +178,8 @@ describe("transcript", () => {
         },
       }
       const result = formatPart(part, options)
-      expect(result).toContain("**Tool: bash**")
-      expect(result).toContain("**Input:**")
-      expect(result).toContain('"command": "ls"')
-      expect(result).toContain("**Output:**")
+      expect(result).toContain("**Bash**")
+      expect(result).toContain("ls")
       expect(result).toContain("file1.txt")
     })
 
@@ -204,10 +202,10 @@ describe("transcript", () => {
       }
       const result = formatPart(part, options)
       // The tool header should not be inside a code block
-      expect(result).toStartWith("**Tool: bash**\n")
-      // Input and output should each be in their own code blocks
-      expect(result).toContain("**Input:**\n```json")
-      expect(result).toContain("**Output:**\n```\n```hello```\n```")
+      expect(result).toStartWith("**Bash**\n")
+      // Embedded triple backticks must not break out of our fence; the wrapper
+      // widens to four backticks so the payload stays inside.
+      expect(result).toContain("````\n```hello```\n````")
     })
 
     test("formats tool part without details when disabled", () => {
@@ -228,9 +226,9 @@ describe("transcript", () => {
         },
       }
       const result = formatPart(part, { ...options, toolDetails: false })
-      expect(result).toContain("**Tool: bash**")
-      expect(result).not.toContain("**Input:**")
-      expect(result).not.toContain("**Output:**")
+      expect(result).toContain("**Bash**")
+      expect(result).not.toContain("file1.txt")
+      expect(result).not.toContain("ls")
     })
 
     test("formats tool error", () => {
@@ -251,6 +249,278 @@ describe("transcript", () => {
       const result = formatPart(part, options)
       expect(result).toContain("**Error:**")
       expect(result).toContain("Command failed")
+    })
+
+    test("strips the leading 'Error: ' marker in error framing", () => {
+      const part: Part = {
+        id: "part_1",
+        sessionID: "ses_123",
+        messageID: "msg_123",
+        type: "tool",
+        callID: "call_1",
+        tool: "read",
+        state: {
+          status: "error",
+          input: { filePath: "/test/missing.ts" },
+          error: "Error: file not found",
+          time: { start: 1000, end: 1100 },
+        },
+      }
+      const result = formatPart(part, options)
+      expect(result).toContain("**Read /test/missing.ts**")
+      expect(result).toContain("**Error:** file not found")
+      expect(result).not.toContain("Error: file not found")
+    })
+  })
+
+  describe("tool renderers (web parity)", () => {
+    const options = { thinking: true, toolDetails: true, assistantMetadata: true }
+
+    type ToolPart = Extract<Part, { type: "tool" }>
+
+    function toolPart(tool: string, state: ToolPart["state"]): ToolPart {
+      return {
+        id: "part_1",
+        sessionID: "ses_123",
+        messageID: "msg_123",
+        type: "tool",
+        callID: "call_1",
+        tool,
+        state,
+      }
+    }
+
+    test("grep title shows quoted pattern", () => {
+      const result = formatPart(
+        toolPart("grep", {
+          status: "completed",
+          input: { pattern: "foo.*bar" },
+          output: "src/a.ts:1: foobar",
+          title: "grep",
+          metadata: { matches: 1 },
+          time: { start: 1, end: 2 },
+        }),
+        options,
+      )
+      expect(result).toStartWith('**Grep "foo.*bar"**')
+      expect(result).toContain("src/a.ts:1: foobar")
+    })
+
+    test("glob title shows quoted pattern", () => {
+      const result = formatPart(
+        toolPart("glob", {
+          status: "completed",
+          input: { pattern: "**/*.ts" },
+          output: "src/a.ts\nsrc/b.ts",
+          title: "glob",
+          metadata: { count: 2 },
+          time: { start: 1, end: 2 },
+        }),
+        options,
+      )
+      expect(result).toStartWith('**Glob "**/*.ts"**')
+      expect(result).toContain("src/b.ts")
+    })
+
+    test("read title shows path and prefers metadata preview", () => {
+      const result = formatPart(
+        toolPart("read", {
+          status: "completed",
+          input: { filePath: "/test/foo.ts" },
+          output: "<file>raw</file>",
+          title: "read",
+          metadata: { preview: "const a = 1" },
+          time: { start: 1, end: 2 },
+        }),
+        options,
+      )
+      expect(result).toStartWith("**Read /test/foo.ts**")
+      expect(result).toContain("```ts\nconst a = 1\n```")
+      expect(result).not.toContain("<file>raw</file>")
+    })
+
+    test("write title shows path and renders content with language", () => {
+      const result = formatPart(
+        toolPart("write", {
+          status: "completed",
+          input: { filePath: "/test/foo.json", content: '{"a":1}' },
+          output: "",
+          title: "write",
+          metadata: {},
+          time: { start: 1, end: 2 },
+        }),
+        options,
+      )
+      expect(result).toStartWith("**Write /test/foo.json**")
+      expect(result).toContain('```json\n{"a":1}\n```')
+    })
+
+    test("edit title shows path and renders metadata diff", () => {
+      const result = formatPart(
+        toolPart("edit", {
+          status: "completed",
+          input: { filePath: "/test/foo.ts" },
+          output: "",
+          title: "edit",
+          metadata: { diff: "- old\n+ new" },
+          time: { start: 1, end: 2 },
+        }),
+        options,
+      )
+      expect(result).toStartWith("**Edit /test/foo.ts**")
+      expect(result).toContain("```diff\n- old\n+ new\n```")
+    })
+
+    test("webfetch title shows url", () => {
+      const result = formatPart(
+        toolPart("webfetch", {
+          status: "completed",
+          input: { url: "https://example.com", format: "text" },
+          output: "hello",
+          title: "fetch",
+          metadata: {},
+          time: { start: 1, end: 2 },
+        }),
+        options,
+      )
+      expect(result).toStartWith("**Fetch https://example.com**")
+      expect(result).toContain("hello")
+    })
+
+    test("task title shows description, body shows prompt and output", () => {
+      const result = formatPart(
+        toolPart("task", {
+          status: "completed",
+          input: { description: "find files", prompt: "locate all configs" },
+          output: "done",
+          title: "task",
+          metadata: {},
+          time: { start: 1, end: 2 },
+        }),
+        options,
+      )
+      expect(result).toStartWith("**Task find files**")
+      expect(result).toContain("> locate all configs")
+      expect(result).toContain("done")
+    })
+
+    test("bash prefers metadata.output over raw output", () => {
+      const result = formatPart(
+        toolPart("bash", {
+          status: "completed",
+          input: { command: "echo hi" },
+          output: "raw-fallback",
+          title: "bash",
+          metadata: { output: "hi" },
+          time: { start: 1, end: 2 },
+        }),
+        options,
+      )
+      expect(result).toStartWith("**Bash**")
+      expect(result).toContain("```sh\necho hi\n```")
+      expect(result).toContain("hi")
+      expect(result).not.toContain("raw-fallback")
+    })
+
+    test("todowrite sorts by status and labels state", () => {
+      const result = formatPart(
+        toolPart("todowrite", {
+          status: "completed",
+          input: {
+            todos: [
+              { id: "1", content: "done item", status: "completed", priority: "low" },
+              { id: "2", content: "active item", status: "in_progress", priority: "high" },
+              { id: "3", content: "todo item", status: "pending", priority: "medium" },
+            ],
+          },
+          output: "",
+          title: "todowrite",
+          metadata: {},
+          time: { start: 1, end: 2 },
+        }),
+        options,
+      )
+      expect(result).toStartWith("**Updating plan**")
+      const activeIdx = result.indexOf("active item")
+      const todoIdx = result.indexOf("todo item")
+      const doneIdx = result.indexOf("done item")
+      expect(activeIdx).toBeGreaterThan(-1)
+      expect(activeIdx).toBeLessThan(todoIdx)
+      expect(todoIdx).toBeLessThan(doneIdx)
+      expect(result).toContain("- [~] active item")
+      expect(result).toContain("- [ ] todo item")
+      expect(result).toContain("- [x] done item")
+    })
+
+    test("todowrite labels creating plan when all pending", () => {
+      const result = formatPart(
+        toolPart("todowrite", {
+          status: "completed",
+          input: {
+            todos: [
+              { id: "1", content: "a", status: "pending", priority: "low" },
+              { id: "2", content: "b", status: "pending", priority: "low" },
+            ],
+          },
+          output: "",
+          title: "todowrite",
+          metadata: {},
+          time: { start: 1, end: 2 },
+        }),
+        options,
+      )
+      expect(result).toStartWith("**Creating plan**")
+    })
+
+    test("todowrite labels completing plan when all completed", () => {
+      const result = formatPart(
+        toolPart("todowrite", {
+          status: "completed",
+          input: {
+            todos: [{ id: "1", content: "a", status: "completed", priority: "low" }],
+          },
+          output: "",
+          title: "todowrite",
+          metadata: {},
+          time: { start: 1, end: 2 },
+        }),
+        options,
+      )
+      expect(result).toStartWith("**Completing plan**")
+    })
+
+    test("fallback tool flattens nested args and shows output", () => {
+      const result = formatPart(
+        toolPart("custom_tool", {
+          status: "completed",
+          input: { nested: { value: 42 }, items: ["a", "b"] },
+          output: "ok",
+          title: "custom",
+          metadata: {},
+          time: { start: 1, end: 2 },
+        }),
+        options,
+      )
+      expect(result).toStartWith("**custom_tool**")
+      expect(result).toContain("`nested.value`: 42")
+      expect(result).toContain("`items[0]`: a")
+      expect(result).toContain("`items[1]`: b")
+      expect(result).toContain("ok")
+    })
+
+    test("omits detail body when toolDetails is disabled", () => {
+      const result = formatPart(
+        toolPart("read", {
+          status: "completed",
+          input: { filePath: "/test/foo.ts" },
+          output: "raw",
+          title: "read",
+          metadata: { preview: "const a = 1" },
+          time: { start: 1, end: 2 },
+        }),
+        { ...options, toolDetails: false },
+      )
+      expect(result).toBe("**Read /test/foo.ts**\n\n")
     })
   })
 
